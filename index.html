@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>F1 Predictor</title>
+  <script>
+    // thème sombre appliqué avant l'affichage (évite le flash blanc)
+    try {
+      const t = localStorage.getItem('theme');
+      if (t === 'dark' || (!t && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark');
+    } catch (e) {}
+  </script>
+  <!-- Tailwind v4 (build navigateur) : aucun npm, aucune étape de build -->
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <style type="text/tailwindcss">
+    @custom-variant dark (&:where(.dark, .dark *));
+  </style>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <style>[x-cloak]{display:none !important}</style>
+</head>
+
+<body class="min-h-screen bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100" x-data="app()" x-init="init()">
+
+<div class="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:py-10">
+
+  <!-- En-tête -->
+  <header class="mb-8 flex items-center justify-between gap-4">
+    <div class="flex items-center gap-3">
+      <div class="grid h-11 w-11 place-items-center rounded-2xl bg-blue-600 text-lg font-black text-white shadow-sm">F1</div>
+      <div>
+        <h1 class="text-xl font-bold leading-tight">F1 Predictor</h1>
+        <p class="text-sm text-zinc-500 dark:text-zinc-400">Vainqueur et podium d'un Grand Prix, après les qualifications</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-2">
+      <button @click="refresh()" :disabled="status.state === 'loading'"
+              class="rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm font-medium shadow-sm transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+              title="Télécharge les dernières données et réentraîne le modèle">Actualiser</button>
+      <button @click="toggleDark()" aria-label="Changer de thème"
+              class="rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm font-medium shadow-sm transition hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+              x-text="dark ? 'Clair' : 'Sombre'"></button>
+    </div>
+  </header>
+
+  <!-- Chargement initial / erreur -->
+  <section x-show="status.state !== 'ready'" class="mx-auto max-w-xl rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+    <template x-if="status.state !== 'error'">
+      <div>
+        <div class="mb-3 flex items-center gap-3">
+          <div class="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent"></div>
+          <h2 class="font-semibold">Préparation du modèle…</h2>
+        </div>
+        <p class="mb-4 text-sm text-zinc-500 dark:text-zinc-400" x-text="status.message"></p>
+        <div class="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+          <div class="h-2 rounded-full bg-blue-600 transition-all duration-500" :style="`width:${Math.max(3, status.progress * 100)}%`"></div>
+        </div>
+        <p class="mt-4 text-xs text-zinc-500 dark:text-zinc-400">Premier lancement : téléchargement de l'historique et évaluation du modèle (quelques minutes). Les lancements suivants sont quasi instantanés.</p>
+      </div>
+    </template>
+    <template x-if="status.state === 'error'">
+      <div>
+        <h2 class="mb-2 font-semibold text-rose-600 dark:text-rose-400">Impossible de préparer le modèle</h2>
+        <p class="mb-4 break-words text-sm text-zinc-600 dark:text-zinc-300" x-text="status.message"></p>
+        <button @click="refresh()" class="rounded-xl bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500">Réessayer</button>
+      </div>
+    </template>
+  </section>
+
+  <main x-show="status.state === 'ready'" class="space-y-6">
+
+    <!-- Sélection du Grand Prix -->
+    <section class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+      <div class="grid gap-4 sm:grid-cols-[8rem_1fr_auto] sm:items-end">
+        <label class="block">
+          <span class="mb-1.5 block text-sm font-medium">Saison</span>
+          <select x-model.number="season" @change="onSeason()"
+                  class="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-600 dark:border-zinc-700 dark:bg-zinc-800">
+            <template x-for="s in seasons" :key="s"><option :value="s" x-text="s"></option></template>
+          </select>
+        </label>
+        <label class="block">
+          <span class="mb-1.5 block text-sm font-medium">Grand Prix</span>
+          <select x-model.number="round" @change="result = null; error = null"
+                  class="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-600 dark:border-zinc-700 dark:bg-zinc-800">
+            <template x-for="r in races" :key="r.round">
+              <option :value="r.round" :disabled="r.status === 'upcoming' || r.status === 'pending'" x-text="raceLabel(r)"></option>
+            </template>
+          </select>
+        </label>
+        <button @click="predict()" :disabled="loading || !canPredict"
+                class="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50">
+          <span x-show="loading" class="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
+          <span x-text="loading ? 'Calcul…' : 'Prédire'"></span>
+        </button>
+      </div>
+      <p x-show="error" class="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:bg-rose-950 dark:text-rose-300" x-text="error"></p>
+    </section>
+
+    <!-- Résultat -->
+    <template x-if="result">
+      <div class="space-y-6">
+
+        <div class="flex flex-wrap items-center gap-2 text-sm">
+          <h2 class="mr-2 text-lg font-bold" x-text="result.race.name + ' ' + result.race.season"></h2>
+          <span class="inline-flex items-center rounded-full bg-zinc-200/70 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"x-text="result.race.circuit"></span>
+          <span class="inline-flex items-center rounded-full bg-zinc-200/70 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"x-text="formatDate(result.race.date)"></span>
+          <span class="inline-flex items-center rounded-full bg-zinc-200/70 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"x-text="'Grille : ' + result.grid_source"></span>
+          <span class="inline-flex items-center rounded-full bg-zinc-200/70 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"x-text="'Modèle entraîné sur ' + result.trained_on_races + ' courses'"></span>
+        </div>
+
+        <div x-show="result.race.completed" class="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          <span x-text="result.backtest_note"></span>
+          <strong class="ml-1" x-show="result.actual_winner" x-text="'Vainqueur réel : ' + (result.actual_winner && result.actual_winner.name) + ' — ' + ((result.actual_winner && result.actual_winner.code === result.winner.code) ? 'bien prédit.' : 'prédit : ' + result.winner.name + '.')"></strong>
+        </div>
+
+        <!-- Vainqueur + podium -->
+        <div class="grid gap-4 lg:grid-cols-[1.1fr_2fr]">
+          <div class="rounded-2xl bg-linear-to-br from-blue-600 to-indigo-700 p-6 text-white shadow-sm">
+            <p class="text-sm font-medium text-blue-100">Vainqueur le plus probable</p>
+            <p class="mt-3 text-5xl font-black tracking-tight" x-text="pct(result.winner.p_win)"></p>
+            <p class="mt-4 text-xl font-bold" x-text="result.winner.name"></p>
+            <p class="text-sm text-blue-100" x-text="result.winner.team"></p>
+            <div class="mt-5 h-2 overflow-hidden rounded-full bg-white/25">
+              <div class="h-2 rounded-full bg-white" :style="`width:${result.winner.p_win * 100}%`"></div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+            <p class="mb-3 text-sm font-medium text-zinc-500 dark:text-zinc-400">Podium prédit — les 3 pilotes les plus susceptibles de finir dans les 3 premiers</p>
+            <div class="grid gap-3 sm:grid-cols-3">
+              <template x-for="(d, i) in result.podium" :key="d.driver_id">
+                <div class="rounded-xl border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-700 dark:bg-zinc-800">
+                  <div class="flex items-center justify-between">
+                    <span class="grid h-7 w-7 place-items-center rounded-full bg-blue-600 text-xs font-bold text-white" x-text="i + 1"></span>
+                    <span class="text-xl font-bold" x-text="pct(d.p_top3, 0)"></span>
+                  </div>
+                  <p class="mt-3 font-semibold leading-tight" x-text="d.name"></p>
+                  <p class="text-xs text-zinc-500 dark:text-zinc-400" x-text="d.team"></p>
+                  <div class="mt-3 h-1.5 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+                    <div class="h-1.5 rounded-full bg-blue-600" :style="`width:${d.p_top3 * 100}%`"></div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tableau complet -->
+        <section class="rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <div class="flex flex-wrap items-center justify-between gap-3 px-5 pt-5">
+            <h3 class="font-semibold">Toutes les probabilités</h3>
+            <div class="flex items-center gap-2" x-show="!result.race.completed">
+              <span class="text-xs text-zinc-500 dark:text-zinc-400">Pénalités ? Modifie la grille puis recalcule.</span>
+              <button @click="resetGrid()" x-show="gridEdited" class="rounded-lg px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800">Rétablir</button>
+              <button @click="predict(true)" :disabled="loading || !gridEdited"
+                      class="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40">Recalculer</button>
+            </div>
+          </div>
+          <div class="overflow-x-auto p-2 sm:p-4">
+            <table class="w-full min-w-[820px] text-sm">
+              <thead>
+                <tr class="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                  <th class="px-3 py-2">#</th>
+                  <th class="px-3 py-2">Pilote</th>
+                  <th class="px-3 py-2">Grille</th>
+                  <th class="px-3 py-2">Victoire</th>
+                  <th class="px-3 py-2">Top 3</th>
+                  <th class="px-3 py-2">Pourquoi</th>
+                  <th class="px-3 py-2" x-show="result.race.completed">Arrivée</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="(d, i) in result.drivers" :key="d.driver_id">
+                  <tr class="border-t border-zinc-100 align-middle dark:border-zinc-800" :class="d.actual_finish === 1 ? 'bg-emerald-50 dark:bg-emerald-950/40' : ''">
+                    <td class="px-3 py-2.5 text-zinc-500" x-text="i + 1"></td>
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2.5">
+                        <span class="rounded-md bg-zinc-100 px-1.5 py-0.5 text-xs font-bold dark:bg-zinc-800" x-text="d.code"></span>
+                        <div class="leading-tight">
+                          <div class="whitespace-nowrap font-medium" x-text="d.name"></div>
+                          <div class="whitespace-nowrap text-xs text-zinc-500 dark:text-zinc-400" x-text="d.team"></div>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <template x-if="!result.race.completed">
+                        <input type="number" min="1" max="24" x-model.number="grids[d.driver_id]"
+                               class="w-16 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-center text-sm outline-none focus:ring-2 focus:ring-blue-600 dark:border-zinc-700 dark:bg-zinc-800"
+                               :class="grids[d.driver_id] !== baseGrids[d.driver_id] ? 'ring-2 ring-amber-500' : ''">
+                      </template>
+                      <span x-show="result.race.completed" x-text="'P' + d.grid"></span>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2">
+                        <span class="w-14 whitespace-nowrap font-semibold tabular-nums" x-text="pct(d.p_win)"></span>
+                        <div class="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700"><div class="h-1.5 rounded-full bg-blue-600" :style="`width:${d.p_win * 100}%`"></div></div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div class="flex items-center gap-2">
+                        <span class="w-14 whitespace-nowrap font-semibold tabular-nums" x-text="pct(d.p_top3)"></span>
+                        <div class="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700"><div class="h-1.5 rounded-full bg-indigo-500" :style="`width:${d.p_top3 * 100}%`"></div></div>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5">
+                      <div class="flex flex-wrap gap-1.5">
+                        <template x-for="f in d.factors" :key="f.label">
+                          <span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                                :class="f.impact > 0 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-300'"
+                                :title="(f.impact > 0 ? 'Favorable' : 'Défavorable') + ' (impact ' + f.impact.toFixed(2) + ')'"
+                                x-text="f.label + ' : ' + f.value"></span>
+                        </template>
+                      </div>
+                    </td>
+                    <td class="px-3 py-2.5" x-show="result.race.completed">
+                      <span class="font-medium" x-text="finishText(d)"></span>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+          <p class="px-5 pb-4 text-xs text-zinc-500 dark:text-zinc-400">Probabilités issues de 20 000 courses simulées (modèle de classement + risque d'abandon par pilote). Les chips vertes poussent le pilote vers le haut, les rouges vers le bas, par rapport à la moyenne du plateau.</p>
+        </section>
+      </div>
+    </template>
+
+    <!-- Fiabilité du modèle -->
+    <section x-show="metrics" class="rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+      <button @click="showMetrics = !showMetrics" class="flex w-full items-center justify-between px-5 py-4 text-left">
+        <span class="font-semibold">Fiabilité du modèle <span class="font-normal text-zinc-500 dark:text-zinc-400" x-text="metrics ? '— test sur ' + metrics.n_races + ' courses jamais vues' : ''"></span></span>
+        <span class="text-sm text-zinc-500" x-text="showMetrics ? 'Masquer' : 'Afficher'"></span>
+      </button>
+      <div x-show="showMetrics && metrics" class="space-y-5 border-t border-zinc-100 px-5 py-5 dark:border-zinc-800">
+        <p class="text-sm text-zinc-600 dark:text-zinc-300">Évaluation <em>walk-forward</em> : chaque course est prédite par un modèle entraîné uniquement sur les courses précédentes. La référence « la grille décide » utilise la même calibration.</p>
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[480px] text-sm">
+            <thead><tr class="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400"><th class="py-2 pr-4">Mesure</th><th class="py-2 pr-4">Modèle</th><th class="py-2 pr-4">Grille seule</th><th class="py-2">Meilleur si…</th></tr></thead>
+            <tbody>
+              <template x-for="m in metricRows" :key="m.label">
+                <tr class="border-t border-zinc-100 dark:border-zinc-800"><td class="py-2 pr-4">
+                  <span x-text="m.label"></span></td>
+                  <td class="py-2 pr-4 font-semibold tabular-nums" x-text="m.model"></td>
+                  <td class="py-2 pr-4 tabular-nums" x-text="m.base"></td>
+                  <td class="py-2 text-zinc-500" x-text="m.better"></td></tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <p class="mb-2 text-sm font-medium">Calibration de la probabilité de victoire</p>
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[420px] text-sm">
+              <thead><tr class="text-left text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400"><th class="py-2 pr-4">Probabilité annoncée</th><th class="py-2 pr-4">Cas</th><th class="py-2 pr-4">Moyenne annoncée</th><th class="py-2">Fréquence réelle</th></tr></thead>
+              <tbody>
+                <template x-for="c in metrics ? metrics.model.calibration : []" :key="c.range">
+                  <tr class="border-t border-zinc-100 dark:border-zinc-800"><td class="py-2 pr-4" x-text="c.range"></td><td class="py-2 pr-4 tabular-nums" x-text="c.n"></td><td class="py-2 pr-4 tabular-nums" x-text="pct(c.predicted)"></td><td class="py-2 font-semibold tabular-nums" x-text="pct(c.observed)"></td></tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <p class="text-xs text-zinc-500 dark:text-zinc-400">Données : Jolpica-F1 (résultats et qualifications). Le modèle n'utilise ni essais libres, ni météo, ni stratégie : ces informations ne sont pas dans les probabilités affichées. Avec ~20 pilotes et ~24 courses par saison, la fréquence réelle de chaque tranche reste bruitée.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="mt-10 text-center text-xs text-zinc-400">Projet personnel — estimations statistiques, pas des certitudes.</footer>
+</div>
+
+<p id="boot-fail" class="mx-auto mt-6 hidden max-w-xl rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700">
+  Impossible de charger Tailwind / Alpine depuis le CDN : vérifie ta connexion internet (voir le README pour les utiliser hors ligne).
+</p>
+
+<script>
+setTimeout(() => { if (!window.Alpine) document.getElementById('boot-fail').classList.remove('hidden'); }, 6000);
+
+function app() {
+  return {
+    dark: false,
+    status: { state: 'loading', message: 'Connexion au serveur…', progress: 0 },
+    seasons: [], season: null, races: [], round: null,
+    loading: false, error: null, result: null,
+    metrics: null, showMetrics: false,
+    grids: {}, baseGrids: {},
+
+    async init() {
+      this.dark = document.documentElement.classList.contains('dark');
+      await this.boot();
+    },
+    toggleDark() {
+      this.dark = !this.dark;
+      document.documentElement.classList.toggle('dark', this.dark);
+      try { localStorage.setItem('theme', this.dark ? 'dark' : 'light'); } catch (e) {}
+    },
+
+    async boot() {
+      await this.waitReady();
+      if (this.status.state !== 'ready') return;
+      await this.loadRaces(null);
+      this.loadMetrics();
+      const r = this.races.find(x => x.round === this.round);
+      if (r && r.status === 'quali') this.predict();   // le GP dont les qualifs viennent de finir : calcul automatique
+    },
+    async waitReady() {
+      for (;;) {
+        try { this.status = await (await fetch('/api/status')).json(); }
+        catch (e) { this.status = { state: 'loading', message: 'Connexion au serveur…', progress: 0 }; }
+        if (this.status.state === 'ready' || this.status.state === 'error') return;
+        await new Promise(r => setTimeout(r, 1200));
+      }
+    },
+    async refresh() {
+      this.result = null; this.error = null;
+      this.status = { state: 'loading', message: 'Actualisation…', progress: 0 };
+      try { await fetch('/api/refresh', { method: 'POST' }); } catch (e) {}
+      await this.boot();
+    },
+
+    async loadRaces(season) {
+      const res = await fetch('/api/races' + (season ? '?season=' + season : ''));
+      const data = await res.json();
+      this.seasons = data.seasons; this.season = data.season; this.races = data.races;
+      await this.$nextTick();
+      this.round = data.default_round;
+    },
+    async onSeason() { this.result = null; this.error = null; await this.loadRaces(this.season); },
+    async loadMetrics() {
+      try { const r = await fetch('/api/metrics'); if (r.ok) this.metrics = await r.json(); } catch (e) {}
+    },
+
+    get canPredict() {
+      const r = this.races.find(x => x.round === this.round);
+      return !!r && (r.status === 'quali' || r.status === 'result');
+    },
+    raceLabel(r) {
+      const s = { result: 'courue', quali: 'qualifs terminées', upcoming: 'à venir', pending: 'données en attente' }[r.status];
+      return `${r.round}. ${r.name} · ${this.formatDate(r.date)} · ${s}`;
+    },
+
+    overrides() {
+      const o = {};
+      for (const [k, v] of Object.entries(this.grids)) {
+        if (Number.isFinite(v) && v !== this.baseGrids[k]) o[k] = v;
+      }
+      return o;
+    },
+    get gridEdited() { return Object.keys(this.overrides()).length > 0; },
+    resetGrid() { this.grids = { ...this.baseGrids }; this.predict(); },
+
+    async predict(useGrid = false) {
+      this.loading = true; this.error = null;
+      const body = { season: this.season, round: this.round };
+      if (useGrid) body.grid_overrides = this.overrides();
+      try {
+        const r = await fetch('/api/predict', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.detail || 'Erreur inattendue');
+        this.result = data;
+        this.grids = Object.fromEntries(data.drivers.map(d => [d.driver_id, d.grid]));
+        if (!useGrid) this.baseGrids = { ...this.grids };
+      } catch (e) {
+        this.error = e.message; this.result = null;
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    // ----- formatage
+    pct(p, digits = 1) {
+      if (p < 0.0005) return '<0,1 %';
+      return (p * 100).toLocaleString('fr-FR', { minimumFractionDigits: digits, maximumFractionDigits: digits }) + ' %';
+    },
+    formatDate(s) { return new Date(s + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }); },
+    finishText(d) {
+      if (d.actual_status && !(d.actual_status === 'Finished' || d.actual_status.startsWith('+') || d.actual_status === 'Lapped')) return 'Abandon (P' + d.actual_finish + ')';
+      return 'P' + d.actual_finish;
+    },
+    get metricRows() {
+      if (!this.metrics) return [];
+      const m = this.metrics.model, b = this.metrics.baseline_grid;
+      const f = (x, n = 3) => x.toLocaleString('fr-FR', { minimumFractionDigits: n, maximumFractionDigits: n });
+      const p = x => (x * 100).toLocaleString('fr-FR', { maximumFractionDigits: 0 }) + ' %';
+      return [
+        { label: 'Vainqueur trouvé (1er du classement)', model: p(m.winner_accuracy), base: p(b.winner_accuracy_pole) + ' (poleman)', better: 'plus haut' },
+        { label: 'Log-loss du vainqueur', model: f(m.winner_logloss), base: f(b.winner_logloss), better: 'plus bas' },
+        { label: 'Brier du vainqueur', model: f(m.winner_brier), base: f(b.winner_brier), better: 'plus bas' },
+        { label: 'Brier du podium', model: f(m.podium_brier), base: f(b.podium_brier), better: 'plus bas' },
+        { label: 'Podium : pilotes bien désignés (sur 3)', model: p(m.podium_overlap), base: p(b.podium_overlap), better: 'plus haut' },
+        { label: 'NDCG@3 (qualité du classement)', model: f(m.ndcg_at_3, 2), base: f(b.ndcg_at_3, 2), better: 'plus haut' },
+      ];
+    },
+  };
+}
+</script>
+</body>
+</html>
